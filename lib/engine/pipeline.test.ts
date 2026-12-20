@@ -45,27 +45,31 @@ describe("optimizeWorkload", () => {
     );
   });
 
-  it("does not produce negative savings", () => {
+  it("does not produce negative optimization savings", () => {
     const result = optimizeWorkload(workload);
 
     expect(result.downgradeSavings).toBeGreaterThanOrEqual(0);
+    expect(result.routingSavings).toBeGreaterThanOrEqual(0);
     expect(result.cachingSavings).toBeGreaterThanOrEqual(0);
     expect(result.batchSavings).toBeGreaterThanOrEqual(0);
+    expect(result.committedCapacitySavings).toBeGreaterThanOrEqual(0);
   });
 
   it("throws for an unknown model", () => {
-    const invalidWorkload = {
+    const invalidWorkload: Workload = {
       ...workload,
       modelId: "unknown-model",
     };
 
-    expect(() => optimizeWorkload(invalidWorkload)).toThrow();
+    expect(() => optimizeWorkload(invalidWorkload)).toThrow(
+      'Model "unknown-model" was not found.',
+    );
   });
 
   it("throws when provider does not match model", () => {
-    const invalidWorkload = {
+    const invalidWorkload: Workload = {
       ...workload,
-      provider: "anthropic" as const,
+      provider: "anthropic",
     };
 
     expect(() => optimizeWorkload(invalidWorkload)).toThrow(
@@ -73,19 +77,18 @@ describe("optimizeWorkload", () => {
     );
   });
 
-  
-it("ensures optimization savings add up correctly", () => {
-  const result = optimizeWorkload(workload);
+  it("ensures optimization savings add up correctly", () => {
+    const result = optimizeWorkload(workload);
 
-  expect(result.totalSavings).toBeCloseTo(
-    result.downgradeSavings +
-    result.routingSavings +
-    result.cachingSavings +
-    result.batchSavings +
-    result.committedCapacitySavings,
-  );
-});
+    const totalLeverSavings =
+      result.downgradeSavings +
+      result.routingSavings +
+      result.cachingSavings +
+      result.batchSavings +
+      result.committedCapacitySavings;
 
+    expect(result.totalSavings).toBeCloseTo(totalLeverSavings);
+  });
 
   it("never produces an optimized cost above baseline", () => {
     const result = optimizeWorkload(workload);
@@ -96,7 +99,7 @@ it("ensures optimization savings add up correctly", () => {
   });
 
   it("produces zero caching savings when repeated prefix is zero", () => {
-    const noCachingWorkload = {
+    const noCachingWorkload: Workload = {
       ...workload,
       repeatedPrefixPercentage: 0,
     };
@@ -107,7 +110,7 @@ it("ensures optimization savings add up correctly", () => {
   });
 
   it("produces zero batch savings when no requests are delayable", () => {
-    const noBatchWorkload = {
+    const noBatchWorkload: Workload = {
       ...workload,
       delayablePercentage: 0,
     };
@@ -117,19 +120,41 @@ it("ensures optimization savings add up correctly", () => {
     expect(result.batchSavings).toBe(0);
   });
 
-  it("rejects invalid repeated prefix percentages", () => {
-    const invalidWorkload = {
+  it("rejects invalid repeated prefix percentages above 100", () => {
+    const invalidWorkload: Workload = {
       ...workload,
       repeatedPrefixPercentage: 150,
+    };
+
+    expect(() => optimizeWorkload(invalidWorkload)).toThrow(
+      "Repeated prefix percentage must be between 0 and 100.",
+    );
+  });
+
+  it("rejects negative repeated prefix percentages", () => {
+    const invalidWorkload: Workload = {
+      ...workload,
+      repeatedPrefixPercentage: -10,
     };
 
     expect(() => optimizeWorkload(invalidWorkload)).toThrow();
   });
 
   it("rejects invalid delayable percentages", () => {
-    const invalidWorkload = {
+    const invalidWorkload: Workload = {
       ...workload,
       delayablePercentage: -10,
+    };
+
+    expect(() => optimizeWorkload(invalidWorkload)).toThrow(
+      "Delayable percentage must be between 0 and 100.",
+    );
+  });
+
+  it("rejects delayable percentages above 100", () => {
+    const invalidWorkload: Workload = {
+      ...workload,
+      delayablePercentage: 120,
     };
 
     expect(() => optimizeWorkload(invalidWorkload)).toThrow();
@@ -151,11 +176,20 @@ it("ensures optimization savings add up correctly", () => {
 
     expect(result.totalSavings).toBeCloseTo(
       result.downgradeSavings +
-      result.routingSavings +
-      result.cachingSavings +
-      result.batchSavings +
-      result.committedCapacitySavings,
+        result.routingSavings +
+        result.cachingSavings +
+        result.batchSavings +
+        result.committedCapacitySavings,
     );
+  });
+
+  it("does not apply both downgrade and smart routing savings", () => {
+    const result = optimizeWorkload(workload);
+
+    expect(
+      result.downgradeSavings === 0 ||
+      result.routingSavings === 0,
+    ).toBe(true);
   });
 
   it("never produces negative committed-capacity savings", () => {
@@ -164,5 +198,16 @@ it("ensures optimization savings add up correctly", () => {
     expect(result.committedCapacitySavings).toBeGreaterThanOrEqual(0);
   });
 
+  it("returns zero savings percentage when baseline cost is zero", () => {
+    const zeroCostWorkload: Workload = {
+      ...workload,
+      requestsPerMonth: 0,
+    };
 
+    const result = optimizeWorkload(zeroCostWorkload);
+
+    expect(result.baselineCost).toBe(0);
+    expect(result.optimizedCost).toBe(0);
+    expect(result.savingsPercentage).toBe(0);
+  });
 });
