@@ -28,19 +28,6 @@ function validatePercentage(
   }
 }
 
-function validateBatchMultiplier(
-  value: number,
-  field: string,
-): void {
-  if (
-    !Number.isFinite(value) ||
-    value < 0 ||
-    value > 1
-  ) {
-    throw new Error(`${field} must be between 0 and 1.`);
-  }
-}
-
 function getTokenCosts(
   workload: Workload,
   model: ModelPricing,
@@ -109,7 +96,6 @@ export function optimizeWorkload(
     );
   }
 
-  // Baseline cost.
   const originalCosts = getTokenCosts(
     workload,
     originalModel,
@@ -118,79 +104,119 @@ export function optimizeWorkload(
   const baselineCost =
     originalCosts.inputCost + originalCosts.outputCost;
 
-  // Stage 1: Choose either model downgrade OR smart routing.
-  const downgrade = findDowngrade(workload);
-  const smartRoute = findSmartRoute(workload);
+  /* ---------------------------------------------------------------------- */
+  /* Stage 1: Choose either downgrade OR smart routing.                     */
+  /* ---------------------------------------------------------------------- */
 
-  let currentModel = originalModel;
+  const downgrade = findDowngrade(workload);
+  const routing = findSmartRoute(workload);
+
+  let selectedModel = originalModel;
+  let retainedShare = 1;
+
   let downgradeSavings = 0;
   let routingSavings = 0;
-
-  const downgradeCost =
-    downgrade?.optimizedMonthlyCost ?? baselineCost;
-
-  const routingCost =
-    smartRoute?.recommendedMonthlyCost ?? baselineCost;
+  let routedCost = 0;
 
   if (
-    downgradeCost < baselineCost &&
-    downgradeCost <= routingCost
+    downgrade &&
+    (!routing ||
+      downgrade.monthlySavings >= routing.monthlySavings)
   ) {
-    currentModel = downgrade!.recommendedModel;
+    selectedModel = downgrade.recommendedModel;
 
-    downgradeSavings =
-      baselineCost - downgradeCost;
-  } else if (routingCost < baselineCost) {
-    currentModel = smartRoute!.recommendedModel;
+    downgradeSavings = downgrade.monthlySavings;
+  } else if (routing) {
+    retainedShare = 1 - routing.routedPercentage / 100;
 
-    routingSavings =
-      baselineCost - routingCost;
+    routingSavings = routing.monthlySavings;
+
+    const routedWorkload: Workload = {
+      ...workload,
+      requestsPerMonth: routing.routedRequestsPerMonth,
+      modelId: routing.recommendedModel.id,
+      provider: routing.recommendedModel.provider,
+    };
+
+    routedCost = getTokenCosts(
+      routedWorkload,
+      routing.recommendedModel,
+    ).inputCost +
+      getTokenCosts(
+        routedWorkload,
+        routing.recommendedModel,
+      ).outputCost;
   }
 
-  // Recalculate costs using the selected model.
-  const selectedCosts = getTokenCosts(
-    workload,
-    currentModel,
+  /* ---------------------------------------------------------------------- */
+  /* Stage 2: Calculate retained traffic costs.                             */
+  /* ---------------------------------------------------------------------- */
+
+  const retainedWorkload: Workload = {
+    ...workload,
+    requestsPerMonth:
+      workload.requestsPerMonth * retainedShare,
+    modelId: selectedModel.id,
+    provider: selectedModel.provider,
+  };
+
+  const retainedCosts = getTokenCosts(
+    retainedWorkload,
+    selectedModel,
   );
 
-  let remainingInputCost = selectedCosts.inputCost;
-  let remainingOutputCost = selectedCosts.outputCost;
+  let remainingInputCost = retainedCosts.inputCost;
+  let remainingOutputCost = retainedCosts.outputCost;
 
-  // Stage 2: Prompt caching.
-  // Uses the detailed calculation from optimize.ts:
-  // first request writes the prefix; later requests read it.
+  /* ---------------------------------------------------------------------- */
+  /* Stage 3: Apply caching to retained traffic.                            */
+  /* ---------------------------------------------------------------------- */
+
   let cachingSavings = 0;
 
-  const cachingRecommendation =
-    calculateCachingSavings(workload, currentModel);
+  const caching = calculateCachingSavings(
+    retainedWorkload,
+    selectedModel,
+  );
 
-  if (cachingRecommendation) {
+  if (caching) {
     cachingSavings = Math.min(
       remainingInputCost,
-      Math.max(0, cachingRecommendation.monthlySavings),
+      caching.monthlySavings,
     );
 
     remainingInputCost -= cachingSavings;
   }
 
-  // Stage 3: Batch processing.
-  // Applied only to the delayable share of remaining costs.
+  /* ---------------------------------------------------------------------- */
+  /* Stage 4: Apply batch pricing to retained traffic.                      */
+  /* ---------------------------------------------------------------------- */
+
   let batchSavings = 0;
 
   if (
-    currentModel.supportsBatch &&
-    currentModel.batchInputMultiplier !== undefined &&
-    currentModel.batchOutputMultiplier !== undefined
+    selectedModel.supportsBatch &&
+    selectedModel.batchInputMultiplier !== undefined &&
+    selectedModel.batchOutputMultiplier !== undefined
   ) {
-    validateBatchMultiplier(
-      currentModel.batchInputMultiplier,
-      "Batch input multiplier",
-    );
+    const inputMultiplier =
+      selectedModel.batchInputMultiplier;
 
-    validateBatchMultiplier(
-      currentModel.batchOutputMultiplier,
-      "Batch output multiplier",
-    );
+    const outputMultiplier =
+      selectedModel.batchOutputMultiplier;
+
+    if (
+      !Number.isFinite(inputMultiplier) ||
+      inputMultiplier < 0 ||
+      inputMultiplier > 1 ||
+      !Number.isFinite(outputMultiplier) ||
+      outputMultiplier < 0 ||
+      outputMultiplier > 1
+    ) {
+      throw new Error(
+        "Batch pricing multipliers must be between 0 and 1.",
+      );
+    }
 
     const batchShare =
       workload.delayablePercentage / 100;
@@ -198,12 +224,12 @@ export function optimizeWorkload(
     const inputSavings =
       remainingInputCost *
       batchShare *
-      (1 - currentModel.batchInputMultiplier);
+      (1 - inputMultiplier);
 
     const outputSavings =
       remainingOutputCost *
       batchShare *
-      (1 - currentModel.batchOutputMultiplier);
+      (1 - outputMultiplier);
 
     batchSavings = inputSavings + outputSavings;
 
@@ -211,21 +237,31 @@ export function optimizeWorkload(
     remainingOutputCost -= outputSavings;
   }
 
-  // Stage 4: Meterline committed-capacity discount.
-  //
-  // This is a modeled potential discount. Actual application
-  // depends on qualifying for the relevant commitment.
+  /* ---------------------------------------------------------------------- */
+  /* Stage 5: Apply modeled committed-capacity discount.                    */
+  /* ---------------------------------------------------------------------- */
+
   const preCommitmentCost =
-    remainingInputCost + remainingOutputCost;
+    remainingInputCost +
+    remainingOutputCost +
+    routedCost;
 
   const committedCapacitySavings =
     preCommitmentCost * COMMITTED_CAPACITY_DISCOUNT;
 
-  const optimizedCost =
-    preCommitmentCost - committedCapacitySavings;
+  const optimizedCost = Math.max(
+    0,
+    preCommitmentCost - committedCapacitySavings,
+  );
 
-  const totalSavings =
-    baselineCost - optimizedCost;
+  /* ---------------------------------------------------------------------- */
+  /* Final breakdown                                                        */
+  /* ---------------------------------------------------------------------- */
+
+  const totalSavings = Math.max(
+    0,
+    baselineCost - optimizedCost,
+  );
 
   const savingsPercentage =
     baselineCost > 0
