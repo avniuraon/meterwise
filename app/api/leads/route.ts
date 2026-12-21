@@ -51,11 +51,22 @@ export async function POST(request: NextRequest) {
     const data = body as Record<string, unknown>;
 
     const email =
-      typeof data.email === "string" ? data.email.trim().toLowerCase() : "";
+      typeof data.email === "string"
+        ? data.email.trim().toLowerCase()
+        : "";
 
-    const monthlySavings = data.monthlySavings;
+    const company =
+      typeof data.company === "string" ? data.company.trim() : "";
+
+    const role =
+      typeof data.role === "string" ? data.role.trim() : "";
+
+    const monthlySpendBand =
+      typeof data.monthlySpendBand === "string"
+        ? data.monthlySpendBand
+        : null;
+
     const reportId = data.reportId ?? null;
-    const workloads = data.workloads;
 
     if (!isValidEmail(email) || email.length > 254) {
       return NextResponse.json(
@@ -64,49 +75,25 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (
-      typeof monthlySavings !== "number" ||
-      !Number.isFinite(monthlySavings) ||
-      monthlySavings < -100000000 ||
-      monthlySavings > 100000000
-    ) {
+    if (company.length > 200 || role.length > 200) {
       return NextResponse.json(
-        { error: "Invalid savings value." },
+        { error: "Company and role must be under 200 characters." },
         { status: 400 }
       );
     }
 
-    if (
-      !Array.isArray(workloads) ||
-      workloads.length < 1 ||
-      workloads.length > 100
-    ) {
+    const validSpendBands = [
+      null,
+      "under_50",
+      "50_250",
+      "250_1000",
+      "1000_5000",
+      "5000_plus",
+    ];
+
+    if (!validSpendBands.includes(monthlySpendBand)) {
       return NextResponse.json(
-        { error: "Please provide between 1 and 100 workloads." },
-        { status: 400 }
-      );
-    }
-
-    const validWorkloads = workloads.every((item) => {
-      if (!item || typeof item !== "object" || Array.isArray(item)) {
-        return false;
-      }
-
-      const workload = item as Record<string, unknown>;
-
-      return (
-        typeof workload.provider === "string" &&
-        workload.provider.length <= 50 &&
-        typeof workload.modelId === "string" &&
-        workload.modelId.length <= 150 &&
-        typeof workload.taskType === "string" &&
-        workload.taskType.length <= 80
-      );
-    });
-
-    if (!validWorkloads) {
-      return NextResponse.json(
-        { error: "Invalid workload details." },
+        { error: "Invalid monthly spending range." },
         { status: 400 }
       );
     }
@@ -121,13 +108,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Rate limit with Upstash Redis.
     const redisUrl = process.env.UPSTASH_REDIS_REST_URL;
     const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN;
 
     if (!redisUrl || !redisToken) {
       return NextResponse.json(
-        { error: "Alert signup is temporarily unavailable." },
+        { error: "Lead capture is temporarily unavailable." },
         { status: 503 }
       );
     }
@@ -136,7 +122,7 @@ export async function POST(request: NextRequest) {
       .update(getClientIp(request))
       .digest("hex");
 
-    const key = `meterwise:alerts:${ipHash}`;
+    const rateLimitKey = `meterwise:leads:${ipHash}`;
 
     const redisResponse = await fetch(`${redisUrl}/pipeline`, {
       method: "POST",
@@ -145,14 +131,14 @@ export async function POST(request: NextRequest) {
         "Content-Type": "application/json",
       },
       body: JSON.stringify([
-        ["INCR", key],
-        ["EXPIRE", key, 3600, "NX"],
+        ["INCR", rateLimitKey],
+        ["EXPIRE", rateLimitKey, 3600, "NX"],
       ]),
       cache: "no-store",
     });
 
     if (!redisResponse.ok) {
-      throw new Error("Alert rate-limit service failed.");
+      throw new Error("Lead rate-limit service failed.");
     }
 
     const redisData = await redisResponse.json();
@@ -164,98 +150,85 @@ export async function POST(request: NextRequest) {
 
     if (requestCount > MAX_REQUESTS_PER_HOUR) {
       return NextResponse.json(
-        { error: "Too many attempts. Please try again later." },
+        { error: "Too many submissions. Please try again later." },
         { status: 429 }
       );
     }
 
-    // Avoid duplicate active subscriptions for the same email and stack.
-    const { data: existing, error: lookupError } = await supabase
-      .from("price_alerts")
-      .select("id")
-      .eq("email", email)
-      .eq("active", true)
-      .limit(100);
-
-    if (lookupError) {
-      throw new Error("Could not check existing alert subscriptions.");
-    }
-
-    const stackKey = JSON.stringify(
-      workloads
-        .map((item) => {
-          const workload = item as Record<string, string>;
-          return {
-            provider: workload.provider,
-            modelId: workload.modelId,
-            taskType: workload.taskType,
-          };
-        })
-        .sort((a, b) =>
-          `${a.provider}:${a.modelId}:${a.taskType}`.localeCompare(
-            `${b.provider}:${b.modelId}:${b.taskType}`
-          )
-        )
-    );
-
-    for (const row of existing ?? []) {
-      const { data: existingAlert, error } = await supabase
-        .from("price_alerts")
-        .select("workloads")
-        .eq("id", row.id)
-        .single();
-
-      if (error) continue;
-
-      const existingStack = JSON.stringify(
-        (existingAlert.workloads ?? [])
-          .map((item: Record<string, string>) => ({
-            provider: item.provider,
-            modelId: item.modelId,
-            taskType: item.taskType,
-          }))
-          .sort((a: Record<string, string>, b: Record<string, string>) =>
-            `${a.provider}:${a.modelId}:${a.taskType}`.localeCompare(
-              `${b.provider}:${b.modelId}:${b.taskType}`
-            )
-          )
-      );
-
-      if (existingStack === stackKey) {
-        return NextResponse.json({
-          success: true,
-          message: "You're already subscribed to alerts for this stack.",
-        });
-      }
-    }
-
     const { error: insertError } = await supabase
-      .from("price_alerts")
+      .from("leads")
       .insert({
         email,
-        workloads,
-        monthly_savings: monthlySavings,
+        company: company || null,
+        role: role || null,
+        monthly_spend_band: monthlySpendBand,
         report_id: reportId,
-        active: true,
+        source: "meterwise-cost-optimizer",
       });
 
     if (insertError) {
-      console.error("PRICE_ALERT_INSERT_ERROR:", insertError.message);
-      throw new Error("Could not save price alert.");
+      if (insertError.code === "23505") {
+        return NextResponse.json({
+          success: true,
+          emailSent: false,
+          message: "Thanks! Your details are already registered.",
+        });
+      }
+
+      console.error("LEAD_INSERT_ERROR:", insertError.message);
+      throw new Error("Could not save lead.");
+    }
+
+    let emailSent = false;
+
+    if (reportId) {
+      try {
+        const { data: reportRow, error: reportError } = await supabase
+          .from("reports")
+          .select("id")
+          .eq("id", reportId)
+          .maybeSingle();
+
+        if (reportError || !reportRow) {
+          throw new Error("Report not found.");
+        }
+
+        const appUrl =
+          process.env.NEXT_PUBLIC_APP_URL || new URL(request.url).origin;
+
+        const reportUrl = new URL(
+          `/report/${encodeURIComponent(reportId)}`,
+          appUrl
+        ).toString();
+
+        const { sendReportEmail } = await import(
+          "@/lib/email/send-report-email"
+        );
+
+        await sendReportEmail({
+          to: email,
+          reportUrl,
+        });
+
+        emailSent = true;
+      } catch (error) {
+        console.error("LEAD_REPORT_EMAIL_ERROR:", error);
+      }
     }
 
     return NextResponse.json(
       {
         success: true,
-        message: "You're subscribed! We'll keep your stack on the alert list.",
+        emailSent,
+        message: "Thanks! Your details have been saved.",
       },
       { status: 201 }
     );
   } catch (error) {
-    console.error("PRICE_ALERT_ERROR:", error);
+    console.error("LEAD_CAPTURE_ERROR:", error);
 
     return NextResponse.json(
-      { error: "Could not save your alert. Please try again." },
+      { error: "Could not save your details. Please try again." },
       { status: 500 }
     );
   }
