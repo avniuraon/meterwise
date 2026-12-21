@@ -41,7 +41,7 @@ export interface ModelPricing {
   qualityTier: QualityTier;
   supportedTasks: TaskType[];
 
-  // Standard token pricing
+  // Standard token pricing (USD per million tokens)
   inputPricePerMillion: number;
   outputPricePerMillion: number;
 
@@ -58,6 +58,11 @@ export interface ModelPricing {
   // Pricing verification
   sourceUrl: string;
   verifiedAt: string;
+
+  // Explicit pricing assumptions and limitations
+  pricingNotes?: string;
+  cachePricingNotes?: string;
+  qualityNotes?: string;
 }
 
 export interface Workload {

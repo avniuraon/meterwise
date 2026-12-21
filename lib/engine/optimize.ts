@@ -1,148 +1,27 @@
 
-import type { ModelPricing, Workload } from "../pricing/types";
+import type {
+  ModelPricing,
+  QualityRequirement,
+  QualityTier,
+  Workload,
+} from "../pricing/types";
+
 import { MODEL_CATALOGUE, getModelById } from "../pricing/catalogue";
 
-/* -------------------------------------------------------------------------- */
-/* MONTHLY COST                                                               */
-/* -------------------------------------------------------------------------- */
-
-export function estimateMonthlyCost(
-  workload: Workload,
-  model: ModelPricing,
-): number {
-  if (
-    !Number.isFinite(workload.requestsPerMonth) ||
-    workload.requestsPerMonth < 0 ||
-    !Number.isFinite(workload.avgInputTokens) ||
-    workload.avgInputTokens < 0 ||
-    !Number.isFinite(workload.avgOutputTokens) ||
-    workload.avgOutputTokens < 0
-  ) {
-    throw new Error("Workload values must be non-negative numbers.");
-  }
-
-  const inputTokens =
-    workload.requestsPerMonth * workload.avgInputTokens;
-
-  const outputTokens =
-    workload.requestsPerMonth * workload.avgOutputTokens;
-
-  return (
-    (inputTokens / 1_000_000) * model.inputPricePerMillion +
-    (outputTokens / 1_000_000) * model.outputPricePerMillion
-  );
-}
-
-/* -------------------------------------------------------------------------- */
-/* QUALITY CHECK                                                              */
-/* -------------------------------------------------------------------------- */
-
-export function isQualityAcceptable(
-  qualityTier: ModelPricing["qualityTier"],
-  requirement: Workload["qualityRequirement"],
-): boolean {
-  switch (requirement) {
-    case "frontier_required":
-      return qualityTier === "frontier";
-
-    case "good_enough":
-      return qualityTier === "frontier" || qualityTier === "mid";
-
-    case "cheapest_possible":
-      return true;
-
-    default:
-      return false;
-  }
-}
-
-/* -------------------------------------------------------------------------- */
-/* MODEL DOWNGRADE                                                            */
-/* -------------------------------------------------------------------------- */
+export const SMART_ROUTING_SPLIT = 30;
 
 export interface DowngradeRecommendation {
-  currentModel: ModelPricing;
+  model: ModelPricing;
   recommendedModel: ModelPricing;
+  originalCost: number;
   currentMonthlyCost: number;
+  optimizedCost: number;
   optimizedMonthlyCost: number;
   monthlySavings: number;
   savingsPercentage: number;
 }
 
-export function findDowngrade(
-  workload: Workload,
-): DowngradeRecommendation | null {
-  const currentModel = getModelById(workload.modelId);
-
-  if (!currentModel) {
-    throw new Error(
-      `Model "${workload.modelId}" was not found in the catalogue.`,
-    );
-  }
-
-  if (currentModel.provider !== workload.provider) {
-    throw new Error(
-      "The selected model does not belong to the selected provider.",
-    );
-  }
-
-  const currentMonthlyCost = estimateMonthlyCost(
-    workload,
-    currentModel,
-  );
-
-  const candidates = MODEL_CATALOGUE.filter((model) => {
-    return (
-      model.id !== currentModel.id &&
-      model.provider === currentModel.provider &&
-      model.supportedTasks.includes(workload.taskType) &&
-      isQualityAcceptable(
-        model.qualityTier,
-        workload.qualityRequirement,
-      ) &&
-      estimateMonthlyCost(workload, model) < currentMonthlyCost
-    );
-  });
-
-  if (candidates.length === 0) {
-    return null;
-  }
-
-  candidates.sort(
-    (a, b) =>
-      estimateMonthlyCost(workload, a) -
-      estimateMonthlyCost(workload, b),
-  );
-
-  const recommendedModel = candidates[0];
-
-  const optimizedMonthlyCost = estimateMonthlyCost(
-    workload,
-    recommendedModel,
-  );
-
-  const monthlySavings =
-    currentMonthlyCost - optimizedMonthlyCost;
-
-  return {
-    currentModel,
-    recommendedModel,
-    currentMonthlyCost,
-    optimizedMonthlyCost,
-    monthlySavings,
-    savingsPercentage:
-      currentMonthlyCost > 0
-        ? (monthlySavings / currentMonthlyCost) * 100
-        : 0,
-  };
-}
-
-/* -------------------------------------------------------------------------- */
-/* CACHING                                                                    */
-/* -------------------------------------------------------------------------- */
-
 export interface CachingRecommendation {
-  model: ModelPricing;
   originalInputCost: number;
   cacheWriteCost: number;
   cacheReadCost: number;
@@ -151,161 +30,40 @@ export interface CachingRecommendation {
   savingsPercentage: number;
 }
 
-export function calculateCachingSavings(
-  workload: Workload,
-  model: ModelPricing,
-): CachingRecommendation | null {
-  if (
-    !model.supportsCaching ||
-    model.cacheReadPricePerMillion === undefined
-  ) {
-    return null;
-  }
-
-  const percentage = workload.repeatedPrefixPercentage;
-
-  if (
-    !Number.isFinite(percentage) ||
-    percentage < 0 ||
-    percentage > 100
-  ) {
-    throw new Error(
-      "Repeated prefix percentage must be between 0 and 100.",
-    );
-  }
-
-  if (
-    !Number.isFinite(workload.requestsPerMonth) ||
-    workload.requestsPerMonth < 0 ||
-    !Number.isFinite(workload.avgInputTokens) ||
-    workload.avgInputTokens < 0
-  ) {
-    throw new Error("Invalid workload values for caching.");
-  }
-
-  const totalInputTokens =
-    workload.requestsPerMonth * workload.avgInputTokens;
-
-  const originalInputCost =
-    (totalInputTokens / 1_000_000) *
-    model.inputPricePerMillion;
-
-  if (percentage === 0 || workload.requestsPerMonth <= 1) {
-    return {
-      model,
-      originalInputCost,
-      cacheWriteCost: 0,
-      cacheReadCost: 0,
-      cachedInputCost: originalInputCost,
-      monthlySavings: 0,
-      savingsPercentage: 0,
-    };
-  }
-
-  const repeatedTokens =
-    totalInputTokens * (percentage / 100);
-
-  const firstRequestPrefixTokens =
-    repeatedTokens / workload.requestsPerMonth;
-
-  const subsequentCachedTokens =
-    repeatedTokens - firstRequestPrefixTokens;
-
-  const cacheWritePrice =
-    model.cacheWritePricePerMillion ??
-    model.inputPricePerMillion;
-
-  const cacheWriteCost =
-    (firstRequestPrefixTokens / 1_000_000) *
-    cacheWritePrice;
-
-  const cacheReadCost =
-    (subsequentCachedTokens / 1_000_000) *
-    model.cacheReadPricePerMillion;
-
-  const nonRepeatedTokens =
-    totalInputTokens - repeatedTokens;
-
-  const nonRepeatedCost =
-    (nonRepeatedTokens / 1_000_000) *
-    model.inputPricePerMillion;
-
-  const cachedInputCost =
-    cacheWriteCost + cacheReadCost + nonRepeatedCost;
-
-  const monthlySavings = Math.max(
-    0,
-    originalInputCost - cachedInputCost,
-  );
-
-  return {
-    model,
-    originalInputCost,
-    cacheWriteCost,
-    cacheReadCost,
-    cachedInputCost,
-    monthlySavings,
-    savingsPercentage:
-      originalInputCost > 0
-        ? (monthlySavings / originalInputCost) * 100
-        : 0,
-  };
-}
-
-/* -------------------------------------------------------------------------- */
-/* BATCH PROCESSING                                                           */
-/* -------------------------------------------------------------------------- */
-
 export interface BatchRecommendation {
-  model: ModelPricing;
   originalCost: number;
   batchCost: number;
   monthlySavings: number;
   savingsPercentage: number;
 }
 
-export function calculateBatchSavings(
+export interface SmartRoutingRecommendation {
+  model: ModelPricing;
+  recommendedModel: ModelPricing;
+  currentModel: ModelPricing;
+  originalCost: number;
+  currentMonthlyCost: number;
+  optimizedCost: number;
+  recommendedMonthlyCost: number;
+  monthlySavings: number;
+  savingsPercentage: number;
+  routedPercentage: number;
+  routedRequestsPerMonth: number;
+}
+
+function validatePercentage(
+  value: number,
+  field: string,
+): void {
+  if (!Number.isFinite(value) || value < 0 || value > 100) {
+    throw new Error(`${field} must be between 0 and 100.`);
+  }
+}
+
+export function estimateMonthlyCost(
   workload: Workload,
   model: ModelPricing,
-): BatchRecommendation | null {
-  if (
-    !model.supportsBatch ||
-    model.batchInputMultiplier === undefined ||
-    model.batchOutputMultiplier === undefined
-  ) {
-    return null;
-  }
-
-  const percentage = workload.delayablePercentage;
-
-  if (
-    !Number.isFinite(percentage) ||
-    percentage < 0 ||
-    percentage > 100
-  ) {
-    throw new Error(
-      "Delayable percentage must be between 0 and 100.",
-    );
-  }
-
-  const inputMultiplier = model.batchInputMultiplier;
-  const outputMultiplier = model.batchOutputMultiplier;
-
-  if (
-    !Number.isFinite(inputMultiplier) ||
-    inputMultiplier < 0 ||
-    inputMultiplier > 1 ||
-    !Number.isFinite(outputMultiplier) ||
-    outputMultiplier < 0 ||
-    outputMultiplier > 1
-  ) {
-    throw new Error(
-      "Batch pricing multipliers must be between 0 and 1.",
-    );
-  }
-
-  const originalCost = estimateMonthlyCost(workload, model);
-
+): number {
   const inputTokens =
     workload.requestsPerMonth * workload.avgInputTokens;
 
@@ -320,53 +78,30 @@ export function calculateBatchSavings(
     (outputTokens / 1_000_000) *
     model.outputPricePerMillion;
 
-  const batchShare = percentage / 100;
-
-  const inputSavings =
-    inputCost * batchShare * (1 - inputMultiplier);
-
-  const outputSavings =
-    outputCost * batchShare * (1 - outputMultiplier);
-
-  const monthlySavings = inputSavings + outputSavings;
-
-  const batchCost = Math.max(
-    0,
-    originalCost - monthlySavings,
-  );
-
-  return {
-    model,
-    originalCost,
-    batchCost,
-    monthlySavings,
-    savingsPercentage:
-      originalCost > 0
-        ? (monthlySavings / originalCost) * 100
-        : 0,
-  };
+  return inputCost + outputCost;
 }
 
-/* -------------------------------------------------------------------------- */
-/* SMART ROUTING                                                              */
-/* -------------------------------------------------------------------------- */
+export function isQualityAcceptable(
+  modelTier: QualityTier,
+  requirement: QualityRequirement,
+): boolean {
+  if (requirement === "frontier_required") {
+    return modelTier === "frontier";
+  }
 
-export interface SmartRoutingRecommendation {
-  currentModel: ModelPricing;
-  recommendedModel: ModelPricing;
-  currentMonthlyCost: number;
-  recommendedMonthlyCost: number;
-  routedPercentage: number;
-  routedRequestsPerMonth: number;
-  monthlySavings: number;
-  savingsPercentage: number;
+  if (requirement === "good_enough") {
+    return (
+      modelTier === "frontier" ||
+      modelTier === "mid"
+    );
+  }
+
+  return true;
 }
 
-export const SMART_ROUTING_SPLIT = 30;
-
-export function findSmartRoute(
+function getValidatedCurrentModel(
   workload: Workload,
-): SmartRoutingRecommendation | null {
+): ModelPricing {
   const currentModel = getModelById(workload.modelId);
 
   if (!currentModel) {
@@ -381,7 +116,23 @@ export function findSmartRoute(
     );
   }
 
-  if (workload.qualityRequirement === "frontier_required") {
+  return currentModel;
+}
+
+/**
+ * Finds the cheapest eligible model within the current provider.
+ *
+ * Downgrades never switch providers.
+ * Frontier-required workloads are never downgraded.
+ */
+export function findDowngrade(
+  workload: Workload,
+): DowngradeRecommendation | null {
+  const currentModel = getValidatedCurrentModel(workload);
+
+  if (
+    workload.qualityRequirement === "frontier_required"
+  ) {
     return null;
   }
 
@@ -390,15 +141,311 @@ export function findSmartRoute(
     currentModel,
   );
 
-  const candidates = MODEL_CATALOGUE.filter((model) => {
-    return (
-      model.id !== currentModel.id &&
-      model.provider !== currentModel.provider &&
-      model.qualityTier === "small" &&
-      model.supportedTasks.includes(workload.taskType) &&
-      estimateMonthlyCost(workload, model) < currentMonthlyCost
-    );
-  });
+  if (currentMonthlyCost <= 0) {
+    return null;
+  }
+
+  const eligibleModels = MODEL_CATALOGUE.filter(
+    (model) => {
+      if (model.provider !== currentModel.provider) {
+        return false;
+      }
+
+      if (model.id === currentModel.id) {
+        return false;
+      }
+
+      if (
+        !model.supportedTasks.includes(workload.taskType)
+      ) {
+        return false;
+      }
+
+      if (
+        !isQualityAcceptable(
+          model.qualityTier,
+          workload.qualityRequirement,
+        )
+      ) {
+        return false;
+      }
+
+      return (
+        estimateMonthlyCost(workload, model) <
+        currentMonthlyCost
+      );
+    },
+  );
+
+  if (eligibleModels.length === 0) {
+    return null;
+  }
+
+  eligibleModels.sort(
+    (a, b) =>
+      estimateMonthlyCost(workload, a) -
+      estimateMonthlyCost(workload, b),
+  );
+
+  const recommendedModel = eligibleModels[0];
+
+  const optimizedMonthlyCost = estimateMonthlyCost(
+    workload,
+    recommendedModel,
+  );
+
+  const monthlySavings =
+    currentMonthlyCost - optimizedMonthlyCost;
+
+  return {
+    model: recommendedModel,
+    recommendedModel,
+    originalCost: currentMonthlyCost,
+    currentMonthlyCost,
+    optimizedCost: optimizedMonthlyCost,
+    optimizedMonthlyCost,
+    monthlySavings,
+    savingsPercentage:
+      (monthlySavings / currentMonthlyCost) * 100,
+  };
+}
+
+/**
+ * Estimates prompt caching savings.
+ *
+ * Assumptions:
+ * - One initial cache write for the shared prefix.
+ * - Subsequent requests read the cached prefix.
+ * - Non-repeated input tokens retain standard pricing.
+ */
+export function calculateCachingSavings(
+  workload: Workload,
+  model: ModelPricing,
+): CachingRecommendation | null {
+  validatePercentage(
+    workload.repeatedPrefixPercentage,
+    "Repeated prefix percentage",
+  );
+
+  if (
+    !model.supportsCaching ||
+    model.cacheReadPricePerMillion === undefined
+  ) {
+    return null;
+  }
+
+  const originalInputCost =
+    (workload.requestsPerMonth *
+      workload.avgInputTokens *
+      model.inputPricePerMillion) /
+    1_000_000;
+
+  const repeatedRatio =
+    workload.repeatedPrefixPercentage / 100;
+
+  if (
+    repeatedRatio === 0 ||
+    workload.requestsPerMonth <= 0 ||
+    workload.avgInputTokens <= 0
+  ) {
+    return {
+      originalInputCost,
+      cacheWriteCost: 0,
+      cacheReadCost: 0,
+      cachedInputCost: originalInputCost,
+      monthlySavings: 0,
+      savingsPercentage: 0,
+    };
+  }
+
+  const repeatedTokens =
+    workload.avgInputTokens * repeatedRatio;
+
+  const nonRepeatedTokens =
+    workload.avgInputTokens - repeatedTokens;
+
+  const cacheWritePrice =
+    model.cacheWritePricePerMillion ??
+    model.inputPricePerMillion;
+
+  const cacheWriteCost =
+    (repeatedTokens * cacheWritePrice) /
+    1_000_000;
+
+  const subsequentRequests = Math.max(
+    0,
+    workload.requestsPerMonth - 1,
+  );
+
+  const cacheReadCost =
+    (subsequentRequests *
+      repeatedTokens *
+      model.cacheReadPricePerMillion) /
+    1_000_000;
+
+  const nonRepeatedInputCost =
+    (workload.requestsPerMonth *
+      nonRepeatedTokens *
+      model.inputPricePerMillion) /
+    1_000_000;
+
+  const cachedInputCost =
+    cacheWriteCost +
+    cacheReadCost +
+    nonRepeatedInputCost;
+
+  const monthlySavings = Math.max(
+    0,
+    originalInputCost - cachedInputCost,
+  );
+
+  return {
+    originalInputCost,
+    cacheWriteCost,
+    cacheReadCost,
+    cachedInputCost,
+    monthlySavings,
+    savingsPercentage:
+      originalInputCost > 0
+        ? (monthlySavings / originalInputCost) * 100
+        : 0,
+  };
+}
+
+/**
+ * Calculates batch savings on the delayable portion.
+ */
+export function calculateBatchSavings(
+  workload: Workload,
+  model: ModelPricing,
+): BatchRecommendation | null {
+  validatePercentage(
+    workload.delayablePercentage,
+    "Delayable percentage",
+  );
+
+  if (
+    !model.supportsBatch ||
+    model.batchInputMultiplier === undefined ||
+    model.batchOutputMultiplier === undefined
+  ) {
+    return null;
+  }
+
+  const originalCost = estimateMonthlyCost(
+    workload,
+    model,
+  );
+
+  if (
+    workload.delayablePercentage === 0 ||
+    originalCost === 0
+  ) {
+    return {
+      originalCost,
+      batchCost: originalCost,
+      monthlySavings: 0,
+      savingsPercentage: 0,
+    };
+  }
+
+  const delayableRatio =
+    workload.delayablePercentage / 100;
+
+  const inputCost =
+    (workload.requestsPerMonth *
+      workload.avgInputTokens *
+      model.inputPricePerMillion) /
+    1_000_000;
+
+  const outputCost =
+    (workload.requestsPerMonth *
+      workload.avgOutputTokens *
+      model.outputPricePerMillion) /
+    1_000_000;
+
+  const normalRatio = 1 - delayableRatio;
+
+  const batchCost =
+    inputCost *
+      (normalRatio +
+        delayableRatio * model.batchInputMultiplier) +
+    outputCost *
+      (normalRatio +
+        delayableRatio * model.batchOutputMultiplier);
+
+  const monthlySavings = Math.max(
+    0,
+    originalCost - batchCost,
+  );
+
+  return {
+    originalCost,
+    batchCost,
+    monthlySavings,
+    savingsPercentage:
+      originalCost > 0
+        ? (monthlySavings / originalCost) * 100
+        : 0,
+  };
+}
+
+/**
+ * Routes a portion of easy requests to a cheaper small model.
+ *
+ * The routed model may belong to another provider.
+ * The original model handles the remaining requests.
+ * Frontier-required workloads are never routed to small models.
+ */
+export function findSmartRoute(
+  workload: Workload,
+): SmartRoutingRecommendation | null {
+  const currentModel = getValidatedCurrentModel(workload);
+
+  if (
+    workload.qualityRequirement === "frontier_required"
+  ) {
+    return null;
+  }
+
+  const currentMonthlyCost = estimateMonthlyCost(
+    workload,
+    currentModel,
+  );
+
+  if (currentMonthlyCost <= 0) {
+    return null;
+  }
+
+  const routedPercentage = SMART_ROUTING_SPLIT;
+  const routedRatio = routedPercentage / 100;
+
+  const candidates = MODEL_CATALOGUE.filter(
+    (model) => {
+      if (model.id === currentModel.id) {
+        return false;
+      }
+
+      if (model.provider === currentModel.provider) {
+        return false;
+      }
+
+      if (model.qualityTier !== "small") {
+        return false;
+      }
+
+      if (
+        !model.supportedTasks.includes(workload.taskType)
+      ) {
+        return false;
+      }
+
+      return (
+        estimateMonthlyCost(workload, model) <
+        currentMonthlyCost
+      );
+    },
+  );
 
   if (candidates.length === 0) {
     return null;
@@ -412,35 +459,51 @@ export function findSmartRoute(
 
   const recommendedModel = candidates[0];
 
-  const routedPercentage = SMART_ROUTING_SPLIT;
-  const routedShare = routedPercentage / 100;
+  const routedWorkload: Workload = {
+    ...workload,
+    requestsPerMonth:
+      workload.requestsPerMonth * routedRatio,
+  };
 
-  const routedRequestsPerMonth =
-    workload.requestsPerMonth * routedShare;
+  const retainedWorkload: Workload = {
+    ...workload,
+    requestsPerMonth:
+      workload.requestsPerMonth * (1 - routedRatio),
+  };
 
-  const recommendedModelCost = estimateMonthlyCost(
-    workload,
+  const routedCost = estimateMonthlyCost(
+    routedWorkload,
     recommendedModel,
   );
 
+  const retainedCost = estimateMonthlyCost(
+    retainedWorkload,
+    currentModel,
+  );
+
   const recommendedMonthlyCost =
-    currentMonthlyCost * (1 - routedShare) +
-    recommendedModelCost * routedShare;
+    retainedCost + routedCost;
 
   const monthlySavings =
     currentMonthlyCost - recommendedMonthlyCost;
 
+  if (monthlySavings <= 0) {
+    return null;
+  }
+
   return {
-    currentModel,
+    model: recommendedModel,
     recommendedModel,
+    currentModel,
+    originalCost: currentMonthlyCost,
     currentMonthlyCost,
+    optimizedCost: recommendedMonthlyCost,
     recommendedMonthlyCost,
-    routedPercentage,
-    routedRequestsPerMonth,
     monthlySavings,
     savingsPercentage:
-      currentMonthlyCost > 0
-        ? (monthlySavings / currentMonthlyCost) * 100
-        : 0,
+      (monthlySavings / currentMonthlyCost) * 100,
+    routedPercentage,
+    routedRequestsPerMonth:
+      workload.requestsPerMonth * routedRatio,
   };
 }

@@ -13,6 +13,11 @@ import type { ModelPricing } from "./types";
  * OpenAI cache-write prices below model 30-minute writes.
  * Anthropic cache-write prices below model 5-minute writes.
  *
+ * Google caching is simplified as an initial standard-price
+ * cache miss followed by discounted cached input.
+ *
+ * DeepSeek uses conservative peak-hour pricing.
+ *
  * Provider pricing and feature availability can change.
  * Verify provider pricing before production use.
  */
@@ -35,6 +40,9 @@ export const MODEL_CATALOGUE: ModelPricing[] = [
     batchOutputMultiplier: 0.5,
     sourceUrl: "https://developers.openai.com/api/docs/pricing",
     verifiedAt: "2026-12-18",
+    pricingNotes: "Standard API token pricing.",
+    cachePricingNotes: "Uses the 30-minute cache-write price.",
+    qualityNotes: "Provisional frontier tier.",
   },
   {
     id: "gpt-6.2-sol",
@@ -52,6 +60,9 @@ export const MODEL_CATALOGUE: ModelPricing[] = [
     batchOutputMultiplier: 0.5,
     sourceUrl: "https://developers.openai.com/api/docs/pricing",
     verifiedAt: "2026-12-18",
+    pricingNotes: "Standard API token pricing.",
+    cachePricingNotes: "Uses the 30-minute cache-write price.",
+    qualityNotes: "Provisional mid tier.",
   },
   {
     id: "gpt-6.1-terra",
@@ -69,6 +80,9 @@ export const MODEL_CATALOGUE: ModelPricing[] = [
     batchOutputMultiplier: 0.5,
     sourceUrl: "https://developers.openai.com/api/docs/pricing",
     verifiedAt: "2026-12-18",
+    pricingNotes: "Standard API token pricing.",
+    cachePricingNotes: "Uses the 30-minute cache-write price.",
+    qualityNotes: "Provisional mid tier.",
   },
   {
     id: "gpt-6-luna",
@@ -86,6 +100,9 @@ export const MODEL_CATALOGUE: ModelPricing[] = [
     batchOutputMultiplier: 0.5,
     sourceUrl: "https://developers.openai.com/api/docs/pricing",
     verifiedAt: "2026-12-18",
+    pricingNotes: "Standard API token pricing.",
+    cachePricingNotes: "Uses the 30-minute cache-write price.",
+    qualityNotes: "Provisional small tier.",
   },
 
   // ---------------- ANTHROPIC ----------------
@@ -105,6 +122,9 @@ export const MODEL_CATALOGUE: ModelPricing[] = [
     batchOutputMultiplier: 0.5,
     sourceUrl: "https://platform.claude.com/docs/en/about-claude/pricing",
     verifiedAt: "2026-12-18",
+    pricingNotes: "Standard API token pricing.",
+    cachePricingNotes: "Uses the 5-minute cache-write price.",
+    qualityNotes: "Provisional frontier tier.",
   },
   {
     id: "claude-opus-5-5",
@@ -122,13 +142,22 @@ export const MODEL_CATALOGUE: ModelPricing[] = [
     batchOutputMultiplier: 0.5,
     sourceUrl: "https://platform.claude.com/docs/en/about-claude/pricing",
     verifiedAt: "2026-12-18",
+    pricingNotes: "Standard API token pricing.",
+    cachePricingNotes: "Uses the 5-minute cache-write price.",
+    qualityNotes: "Provisional frontier tier.",
   },
   {
     id: "claude-sonnet-5-5",
     name: "Claude Sonnet 5.5",
     provider: "anthropic",
     qualityTier: "mid",
-    supportedTasks: ["chat", "classification", "summarisation", "code_generation", "rag"],
+    supportedTasks: [
+      "chat",
+      "classification",
+      "summarisation",
+      "code_generation",
+      "rag",
+    ],
     inputPricePerMillion: 2,
     outputPricePerMillion: 10,
     supportsCaching: true,
@@ -139,6 +168,100 @@ export const MODEL_CATALOGUE: ModelPricing[] = [
     batchOutputMultiplier: 0.5,
     sourceUrl: "https://platform.claude.com/docs/en/about-claude/pricing",
     verifiedAt: "2026-12-18",
+    pricingNotes: "Standard API token pricing.",
+    cachePricingNotes: "Uses the 5-minute cache-write price.",
+    qualityNotes: "Provisional mid tier.",
+  },
+  {
+    id: "claude-haiku-5-5",
+    name: "Claude Haiku 5.5",
+    provider: "anthropic",
+    qualityTier: "small",
+    supportedTasks: ["chat", "classification", "summarisation"],
+    inputPricePerMillion: 0.1,
+    outputPricePerMillion: 0.5,
+    supportsCaching: true,
+    cacheReadPricePerMillion: 0.01,
+    cacheWritePricePerMillion: 0.125,
+    supportsBatch: true,
+    batchInputMultiplier: 0.5,
+    batchOutputMultiplier: 0.5,
+    sourceUrl: "https://platform.claude.com/docs/en/about-claude/pricing",
+    verifiedAt: "2026-12-18",
+    pricingNotes: "Standard pricing for prompts within the documented lower context band.",
+    cachePricingNotes: "Uses the 5-minute cache-write price.",
+    qualityNotes: "Provisional small tier.",
+  },
+
+  // ---------------- GOOGLE GEMINI ----------------
+  {
+    id: "gemini-4-carbon",
+    name: "Gemini 4 Carbon",
+    provider: "google",
+    qualityTier: "frontier",
+    supportedTasks: ["chat", "code_generation", "rag", "agentic"],
+    inputPricePerMillion: 4,
+    outputPricePerMillion: 20,
+    supportsCaching: true,
+    cacheReadPricePerMillion: 0.2,
+    cacheWritePricePerMillion: 4,
+    supportsBatch: true,
+    batchInputMultiplier: 0.5,
+    batchOutputMultiplier: 0.5,
+    sourceUrl: "https://ai.google.dev/gemini-api/docs/pricing",
+    verifiedAt: "2026-12-18",
+    pricingNotes: "Standard paid API pricing.",
+    cachePricingNotes:
+      "Simplified first cache miss at standard input price, followed by cached input pricing. Cache storage charges and retention are not separately modeled.",
+    qualityNotes: "Provisional frontier tier.",
+  },
+  {
+    id: "gemini-4-neon",
+    name: "Gemini 4 Neon",
+    provider: "google",
+    qualityTier: "mid",
+    supportedTasks: [
+      "chat",
+      "classification",
+      "summarisation",
+      "code_generation",
+      "rag",
+    ],
+    inputPricePerMillion: 3,
+    outputPricePerMillion: 15,
+    supportsCaching: true,
+    cacheReadPricePerMillion: 0.15,
+    cacheWritePricePerMillion: 3,
+    supportsBatch: true,
+    batchInputMultiplier: 0.5,
+    batchOutputMultiplier: 0.5,
+    sourceUrl: "https://ai.google.dev/gemini-api/docs/pricing",
+    verifiedAt: "2026-12-18",
+    pricingNotes: "Standard paid API pricing.",
+    cachePricingNotes:
+      "Simplified first cache miss at standard input price, followed by cached input pricing. Cache storage charges and retention are not separately modeled.",
+    qualityNotes: "Provisional mid tier.",
+  },
+  {
+    id: "gemini-4-hydrogen",
+    name: "Gemini 4 Hydrogen",
+    provider: "google",
+    qualityTier: "small",
+    supportedTasks: ["chat", "classification", "summarisation"],
+    inputPricePerMillion: 1.5,
+    outputPricePerMillion: 7.5,
+    supportsCaching: true,
+    cacheReadPricePerMillion: 0.075,
+    cacheWritePricePerMillion: 1.5,
+    supportsBatch: true,
+    batchInputMultiplier: 0.5,
+    batchOutputMultiplier: 0.5,
+    sourceUrl: "https://ai.google.dev/gemini-api/docs/pricing",
+    verifiedAt: "2026-12-18",
+    pricingNotes: "Standard paid API pricing.",
+    cachePricingNotes:
+      "Simplified first cache miss at standard input price, followed by cached input pricing. Cache storage charges and retention are not separately modeled.",
+    qualityNotes: "Provisional small tier.",
   },
 
   // ---------------- MISTRAL ----------------
@@ -155,6 +278,9 @@ export const MODEL_CATALOGUE: ModelPricing[] = [
     supportsBatch: false,
     sourceUrl: "https://docs.mistral.ai/inference/pricing",
     verifiedAt: "2026-12-18",
+    pricingNotes: "Standard API token pricing.",
+    cachePricingNotes: "Uses the documented cached-input price.",
+    qualityNotes: "Provisional frontier tier.",
   },
   {
     id: "mistral-small-4",
@@ -168,6 +294,8 @@ export const MODEL_CATALOGUE: ModelPricing[] = [
     supportsBatch: false,
     sourceUrl: "https://docs.mistral.ai/inference/pricing",
     verifiedAt: "2026-12-18",
+    pricingNotes: "Standard API token pricing.",
+    qualityNotes: "Provisional mid tier.",
   },
   {
     id: "ministral-3-3b",
@@ -181,9 +309,53 @@ export const MODEL_CATALOGUE: ModelPricing[] = [
     supportsBatch: false,
     sourceUrl: "https://docs.mistral.ai/inference/pricing",
     verifiedAt: "2026-12-18",
+    pricingNotes: "Standard API token pricing.",
+    qualityNotes: "Provisional small tier.",
   },
 
-  // ---------------- GROQ ----------------
+  // ---------------- DEEPSEEK ----------------
+  {
+    id: "deepseek-v4-pro",
+    name: "DeepSeek V4 Pro",
+    provider: "deepseek",
+    qualityTier: "frontier",
+    supportedTasks: ["chat", "code_generation", "rag", "agentic"],
+    inputPricePerMillion: 1.32,
+    outputPricePerMillion: 3.96,
+    supportsCaching: true,
+    cacheReadPricePerMillion: 0.044,
+    cacheWritePricePerMillion: 1.32,
+    supportsBatch: false,
+    sourceUrl: "https://api-docs.deepseek.com/quick_start/pricing/",
+    verifiedAt: "2026-12-18",
+    pricingNotes:
+      "Uses conservative peak-hour cache-miss input and output rates. Off-peak rates are lower.",
+    cachePricingNotes:
+      "Cache-hit input price is used for repeated prefixes. Initial cache miss is charged at the standard peak input rate.",
+    qualityNotes: "Provisional frontier tier.",
+  },
+  {
+    id: "deepseek-flash",
+    name: "DeepSeek V4.1 Flash",
+    provider: "deepseek",
+    qualityTier: "small",
+    supportedTasks: ["chat", "classification", "summarisation", "rag"],
+    inputPricePerMillion: 0.3,
+    outputPricePerMillion: 1.2,
+    supportsCaching: true,
+    cacheReadPricePerMillion: 0.006,
+    cacheWritePricePerMillion: 0.3,
+    supportsBatch: false,
+    sourceUrl: "https://api-docs.deepseek.com/quick_start/pricing/",
+    verifiedAt: "2026-12-18",
+    pricingNotes:
+      "Uses conservative peak-hour cache-miss input and output rates. Off-peak rates are lower.",
+    cachePricingNotes:
+      "Cache-hit input price is used for repeated prefixes. Initial cache miss is charged at the standard peak input rate.",
+    qualityNotes: "Provisional small tier.",
+  },
+
+  // ---------------- GROQ / HOSTED OPEN-WEIGHT ----------------
   {
     id: "openai/gpt-oss-120b",
     name: "GPT-OSS 120B (Groq)",
@@ -197,6 +369,10 @@ export const MODEL_CATALOGUE: ModelPricing[] = [
     supportsBatch: false,
     sourceUrl: "https://console.groq.com/docs/model/openai/gpt-oss-120b",
     verifiedAt: "2026-12-18",
+    pricingNotes: "Groq-hosted open-weight model.",
+    cachePricingNotes:
+      "Automatic prompt caching. Cache hits receive discounted input pricing; no separate cache-write fee is modeled.",
+    qualityNotes: "Provisional frontier tier.",
   },
   {
     id: "openai/gpt-oss-20b",
@@ -211,6 +387,10 @@ export const MODEL_CATALOGUE: ModelPricing[] = [
     supportsBatch: false,
     sourceUrl: "https://console.groq.com/docs/model/openai/gpt-oss-20b",
     verifiedAt: "2026-12-18",
+    pricingNotes: "Groq-hosted open-weight model.",
+    cachePricingNotes:
+      "Automatic prompt caching. Cache hits receive discounted input pricing; no separate cache-write fee is modeled.",
+    qualityNotes: "Provisional mid tier.",
   },
 ];
 

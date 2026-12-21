@@ -1,135 +1,297 @@
+
 import type { ModelPricing, Workload } from "../pricing/types";
-import { MODEL_CATALOGUE } from "../pricing/catalogue";
 
-export interface WorkloadCost {
-  workloadId: string;
-  modelName: string;
+const COMMITTED_CAPACITY_DISCOUNT = 0.2;
+const PRICE_DIVISOR = 1_000_000;
 
-  totalInputTokens: number;
-  totalOutputTokens: number;
-
+export interface WorkloadCostResult {
+  baselineCost: number;
+  totalCost: number;
+  optimizedCost: number;
   inputCost: number;
   outputCost: number;
-  totalCost: number;
+  cachingSavings: number;
+  batchSavings: number;
+  committedCapacitySavings: number;
 }
 
-export interface BaselineResult {
-  workloads: WorkloadCost[];
-  totalMonthlyCost: number;
+function validateWorkload(
+  workload: Workload,
+  model: ModelPricing
+): void {
+  if (workload.provider !== model.provider) {
+    throw new Error("Workload provider does not match model provider");
+  }
+
+  if (workload.modelId !== model.id) {
+    throw new Error("Workload model ID does not match model");
+  }
+
+  const counts = [
+    workload.requestsPerMonth,
+    workload.avgInputTokens,
+    workload.avgOutputTokens,
+  ];
+
+  if (
+    counts.some(
+      (value) => !Number.isFinite(value) || value < 0
+    )
+  ) {
+    throw new Error("Invalid request or token count");
+  }
+
+  const percentages = [
+    workload.repeatedPrefixPercentage,
+    workload.delayablePercentage,
+  ];
+
+  if (
+    percentages.some(
+      (value) =>
+        !Number.isFinite(value) || value < 0 || value > 100
+    )
+  ) {
+    throw new Error("Percentages must be between 0 and 100");
+  }
+
+  const prices = [
+    model.inputPricePerMillion,
+    model.outputPricePerMillion,
+  ];
+
+  if (
+    prices.some(
+      (value) => !Number.isFinite(value) || value < 0
+    )
+  ) {
+    throw new Error("Invalid model pricing");
+  }
 }
 
-function validateWorkload(workload: Workload): void {
-  const {
-    requestsPerMonth,
-    avgInputTokens,
-    avgOutputTokens,
-    repeatedPrefixPercentage,
-    delayablePercentage,
-  } = workload;
-
-  if (
-    !Number.isInteger(requestsPerMonth) ||
-    requestsPerMonth < 0
-  ) {
-    throw new Error("Requests per month must be a non-negative integer.");
-  }
-
-  if (
-    !Number.isFinite(avgInputTokens) ||
-    avgInputTokens < 0 ||
-    !Number.isFinite(avgOutputTokens) ||
-    avgOutputTokens < 0
-  ) {
-    throw new Error("Token counts must be non-negative finite numbers.");
-  }
-
-  if (
-    !Number.isFinite(repeatedPrefixPercentage) ||
-    repeatedPrefixPercentage < 0 ||
-    repeatedPrefixPercentage > 100
-  ) {
-    throw new Error("Repeated prefix percentage must be between 0 and 100.");
-  }
-
-  if (
-    !Number.isFinite(delayablePercentage) ||
-    delayablePercentage < 0 ||
-    delayablePercentage > 100
-  ) {
-    throw new Error("Delayable percentage must be between 0 and 100.");
-  }
+function calculateTokenCost(
+  tokens: number,
+  pricePerMillion: number
+): number {
+  return (tokens / PRICE_DIVISOR) * pricePerMillion;
 }
 
 export function calculateWorkloadCost(
   workload: Workload,
   model: ModelPricing
-): WorkloadCost {
-  validateWorkload(workload);
+): WorkloadCostResult {
+  validateWorkload(workload, model);
 
-  if (workload.modelId !== model.id) {
-    throw new Error("Workload model ID does not match pricing model.");
-  }
-
-  if (workload.provider !== model.provider) {
-    throw new Error("Workload provider does not match pricing model.");
-  }
-
-  const totalInputTokens =
+  const inputTokens =
     workload.requestsPerMonth * workload.avgInputTokens;
 
-  const totalOutputTokens =
+  const outputTokens =
     workload.requestsPerMonth * workload.avgOutputTokens;
 
-  const inputCost =
-    (totalInputTokens / 1_000_000) *
-    model.inputPricePerMillion;
+  const inputCost = calculateTokenCost(
+    inputTokens,
+    model.inputPricePerMillion
+  );
 
-  const outputCost =
-    (totalOutputTokens / 1_000_000) *
-    model.outputPricePerMillion;
+  const outputCost = calculateTokenCost(
+    outputTokens,
+    model.outputPricePerMillion
+  );
 
-  const totalCost = inputCost + outputCost;
+  const baselineCost = inputCost + outputCost;
+
+  let remainingCost = baselineCost;
+  let cachingSavings = 0;
+  let batchSavings = 0;
+
+  // Prompt caching
+  if (
+    model.supportsCaching &&
+    model.cacheReadPricePerMillion !== undefined &&
+    model.cacheWritePricePerMillion !== undefined &&
+    workload.requestsPerMonth > 1
+  ) {
+    const repeatedShare =
+      workload.repeatedPrefixPercentage / 100;
+
+    const repeatedTokens = inputTokens * repeatedShare;
+    const nonRepeatedTokens = inputTokens - repeatedTokens;
+
+    const nonRepeatedCost = calculateTokenCost(
+      nonRepeatedTokens,
+      model.inputPricePerMillion
+    );
+
+    const cacheWriteCost = calculateTokenCost(
+      repeatedTokens / workload.requestsPerMonth,
+      model.cacheWritePricePerMillion
+    );
+
+    const cacheReadCost = calculateTokenCost(
+      repeatedTokens *
+        (workload.requestsPerMonth - 1) /
+        workload.requestsPerMonth,
+      model.cacheReadPricePerMillion
+    );
+
+    const cachedInputCost =
+      nonRepeatedCost + cacheWriteCost + cacheReadCost;
+
+    cachingSavings = Math.max(
+      0,
+      inputCost - cachedInputCost
+    );
+
+    remainingCost -= cachingSavings;
+  }
+
+  // Batch processing
+  if (
+    model.supportsBatch &&
+    model.batchInputMultiplier !== undefined &&
+    model.batchOutputMultiplier !== undefined
+  ) {
+    const multipliers = [
+      model.batchInputMultiplier,
+      model.batchOutputMultiplier,
+    ];
+
+    if (
+      multipliers.some(
+        (value) =>
+          !Number.isFinite(value) || value < 0 || value > 1
+      )
+    ) {
+      throw new Error("Invalid batch multiplier");
+    }
+
+    const delayableShare =
+      workload.delayablePercentage / 100;
+
+    const inputBatchSavings =
+      inputCost *
+      delayableShare *
+      (1 - model.batchInputMultiplier);
+
+    const outputBatchSavings =
+      outputCost *
+      delayableShare *
+      (1 - model.batchOutputMultiplier);
+
+    batchSavings = Math.min(
+      remainingCost,
+      Math.max(0, inputBatchSavings + outputBatchSavings)
+    );
+
+    remainingCost -= batchSavings;
+  }
+
+  // Committed capacity discount
+  const committedCapacitySavings =
+    remainingCost * COMMITTED_CAPACITY_DISCOUNT;
+
+  remainingCost -= committedCapacitySavings;
 
   return {
-    workloadId: workload.id,
-    modelName: model.name,
-
-    totalInputTokens,
-    totalOutputTokens,
-
+    baselineCost,
+    totalCost: baselineCost,
+    optimizedCost: Math.max(0, remainingCost),
     inputCost,
     outputCost,
-    totalCost,
+    cachingSavings,
+    batchSavings,
+    committedCapacitySavings,
   };
 }
 
-export function calculateBaseline(
-  workloads: Workload[],
-  catalogue: ModelPricing[] = MODEL_CATALOGUE
-): BaselineResult {
-  const modelMap = new Map(
-    catalogue.map((model) => [model.id, model])
-  );
+export function findDowngrade(
+  workload: Workload,
+  currentModel: ModelPricing,
+  catalogue: ModelPricing[]
+): ModelPricing | null {
+  if (workload.qualityRequirement === "frontier_required") {
+    return null;
+  }
 
-  const results = workloads.map((workload) => {
-    const model = modelMap.get(workload.modelId);
-
-    if (!model) {
-      throw new Error(
-        `Model not found in pricing catalogue: ${workload.modelId}`
-      );
+  const candidates = catalogue.filter((candidate) => {
+    if (candidate.id === currentModel.id) return false;
+    if (candidate.provider !== currentModel.provider) return false;
+    if (!candidate.supportedTasks.includes(workload.taskType)) {
+      return false;
     }
 
-    return calculateWorkloadCost(workload, model);
+    if (
+      workload.qualityRequirement === "good_enough" &&
+      candidate.qualityTier === "small"
+    ) {
+      return false;
+    }
+
+    return true;
   });
 
-  const totalMonthlyCost = results.reduce(
-    (total, item) => total + item.totalCost,
-    0
-  );
+  const currentCost = calculateWorkloadCost(
+    workload,
+    currentModel
+  ).optimizedCost;
 
-  return {
-    workloads: results,
-    totalMonthlyCost,
-  };
+  const ranked = candidates
+    .map((candidate) => ({
+      model: candidate,
+      cost: calculateWorkloadCost(workload, candidate).optimizedCost,
+    }))
+    .sort((a, b) => a.cost - b.cost);
+
+  const cheapest = ranked[0];
+
+  return cheapest && cheapest.cost < currentCost
+    ? cheapest.model
+    : null;
+}
+
+export function findSmartRoute(
+  workload: Workload,
+  currentModel: ModelPricing,
+  catalogue: ModelPricing[]
+): ModelPricing | null {
+  const candidates = catalogue.filter((candidate) => {
+    if (candidate.id === currentModel.id) return false;
+    if (!candidate.supportedTasks.includes(workload.taskType)) {
+      return false;
+    }
+
+    if (
+      workload.qualityRequirement === "frontier_required" &&
+      candidate.qualityTier !== "frontier"
+    ) {
+      return false;
+    }
+
+    if (
+      workload.qualityRequirement === "good_enough" &&
+      candidate.qualityTier === "small"
+    ) {
+      return false;
+    }
+
+    return true;
+  });
+
+  const currentCost = calculateWorkloadCost(
+    workload,
+    currentModel
+  ).optimizedCost;
+
+  const ranked = candidates
+    .map((candidate) => ({
+      model: candidate,
+      cost: calculateWorkloadCost(workload, candidate).optimizedCost,
+    }))
+    .sort((a, b) => a.cost - b.cost);
+
+  const cheapest = ranked[0];
+
+  return cheapest && cheapest.cost < currentCost
+    ? cheapest.model
+    : null;
 }
