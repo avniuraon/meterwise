@@ -1,4 +1,3 @@
-
 import { NextRequest, NextResponse } from "next/server";
 import { createHash } from "crypto";
 import { supabase } from "@/lib/supabase";
@@ -90,6 +89,8 @@ export async function POST(request: NextRequest) {
       .update(getClientIp(request))
       .digest("hex");
 
+    const rateLimitKey = `meterwise:alerts:${ipHash}`;
+
     const redisResponse = await fetch(`${redisUrl}/pipeline`, {
       method: "POST",
       headers: {
@@ -97,8 +98,8 @@ export async function POST(request: NextRequest) {
         "Content-Type": "application/json",
       },
       body: JSON.stringify([
-        ["INCR", `meterwise:alerts:${ipHash}`],
-        ["EXPIRE", `meterwise:alerts:${ipHash}`, 3600, "NX"],
+        ["INCR", rateLimitKey],
+        ["EXPIRE", rateLimitKey, 3600, "NX"],
       ]),
       cache: "no-store",
     });
@@ -116,9 +117,7 @@ export async function POST(request: NextRequest) {
 
     if (count > MAX_REQUESTS_PER_HOUR) {
       return NextResponse.json(
-        {
-          error: "Too many requests. Please try again later.",
-        },
+        { error: "Too many requests. Please try again later." },
         { status: 429 }
       );
     }

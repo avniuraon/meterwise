@@ -1,10 +1,10 @@
-
 import { NextRequest, NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
 import { sanitizeReport } from "@/lib/reports/sanitize";
 import { CreateReportRequestSchema } from "@/lib/reports/schema";
 
-
+const MAX_BODY_SIZE = 100 * 1024;
+const REPORT_EXPIRY_DAYS = 90;
 
 export async function POST(request: NextRequest) {
   try {
@@ -12,14 +12,33 @@ export async function POST(request: NextRequest) {
       request.headers.get("content-length") || 0
     );
 
-    if (contentLength > 100 * 1024) {
+    if (contentLength > MAX_BODY_SIZE) {
       return NextResponse.json(
         { error: "Report is too large." },
         { status: 413 }
       );
     }
 
-    const body: unknown = await request.json();
+    const rawBody = await request.text();
+
+    if (new TextEncoder().encode(rawBody).length > MAX_BODY_SIZE) {
+      return NextResponse.json(
+        { error: "Report is too large." },
+        { status: 413 }
+      );
+    }
+
+    let body: unknown;
+
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid JSON request." },
+        { status: 400 }
+      );
+    }
+
     const parsed = CreateReportRequestSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -34,14 +53,17 @@ export async function POST(request: NextRequest) {
 
     const report = sanitizeReport(parsed.data.report);
 
+    const expiresAt = new Date(
+      Date.now() +
+        REPORT_EXPIRY_DAYS * 24 * 60 * 60 * 1000
+    ).toISOString();
+
     const { data, error } = await supabase
       .from("reports")
       .insert({
         report_data: report,
         monthly_savings: report.totals.monthlySavings,
-        expires_at: new Date(
-          Date.now() + 90 * 24 * 60 * 60 * 1000
-        ).toISOString(),
+        expires_at: expiresAt,
       })
       .select("id, created_at, expires_at")
       .single();
@@ -59,7 +81,7 @@ export async function POST(request: NextRequest) {
     const baseUrl = (
       process.env.NEXT_PUBLIC_APP_URL ||
       new URL(request.url).origin
-    ).replace(/\/$/, "");
+    ).replace(/\/+$/, "");
 
     return NextResponse.json(
       {

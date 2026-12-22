@@ -1,4 +1,3 @@
-
 import { NextRequest, NextResponse } from "next/server";
 import { createHash } from "crypto";
 import { supabase } from "@/lib/supabase";
@@ -6,11 +5,11 @@ import { supabase } from "@/lib/supabase";
 const MAX_BODY_SIZE = 10 * 1024;
 const MAX_REQUESTS_PER_HOUR = 5;
 
-function isValidEmail(email: string) {
+function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
-function getClientIp(request: NextRequest) {
+function getClientIp(request: NextRequest): string {
   return (
     request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
     "unknown"
@@ -30,10 +29,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const rawBody = await request.text();
+
+    if (new TextEncoder().encode(rawBody).length > MAX_BODY_SIZE) {
+      return NextResponse.json(
+        { error: "Request is too large." },
+        { status: 413 }
+      );
+    }
+
     let body: unknown;
 
     try {
-      body = await request.json();
+      body = JSON.parse(rawBody);
     } catch {
       return NextResponse.json(
         { error: "Invalid JSON request." },
@@ -41,7 +49,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
+    if (
+      !body ||
+      typeof body !== "object" ||
+      Array.isArray(body)
+    ) {
       return NextResponse.json(
         { error: "Invalid request data." },
         { status: 400 }
@@ -56,10 +68,14 @@ export async function POST(request: NextRequest) {
         : "";
 
     const company =
-      typeof data.company === "string" ? data.company.trim() : "";
+      typeof data.company === "string"
+        ? data.company.trim()
+        : "";
 
     const role =
-      typeof data.role === "string" ? data.role.trim() : "";
+      typeof data.role === "string"
+        ? data.role.trim()
+        : "";
 
     const monthlySpendBand =
       typeof data.monthlySpendBand === "string"
@@ -77,7 +93,9 @@ export async function POST(request: NextRequest) {
 
     if (company.length > 200 || role.length > 200) {
       return NextResponse.json(
-        { error: "Company and role must be under 200 characters." },
+        {
+          error: "Company and role must be under 200 characters.",
+        },
         { status: 400 }
       );
     }
@@ -108,7 +126,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const redisUrl = process.env.UPSTASH_REDIS_REST_URL;
+    const redisUrl = process.env.UPSTASH_REDIS_REST_URL
+      ?.trim()
+      .replace(/^["']|["']$/g, "")
+      .replace(/\/+$/, "");
+
     const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN;
 
     if (!redisUrl || !redisToken) {
@@ -150,7 +172,9 @@ export async function POST(request: NextRequest) {
 
     if (requestCount > MAX_REQUESTS_PER_HOUR) {
       return NextResponse.json(
-        { error: "Too many submissions. Please try again later." },
+        {
+          error: "Too many submissions. Please try again later.",
+        },
         { status: 429 }
       );
     }
@@ -183,18 +207,20 @@ export async function POST(request: NextRequest) {
 
     if (reportId) {
       try {
-        const { data: reportRow, error: reportError } = await supabase
-          .from("reports")
-          .select("id")
-          .eq("id", reportId)
-          .maybeSingle();
+        const { data: reportRow, error: reportError } =
+          await supabase
+            .from("reports")
+            .select("id")
+            .eq("id", reportId)
+            .maybeSingle();
 
         if (reportError || !reportRow) {
           throw new Error("Report not found.");
         }
 
         const appUrl =
-          process.env.NEXT_PUBLIC_APP_URL || new URL(request.url).origin;
+          process.env.NEXT_PUBLIC_APP_URL ||
+          new URL(request.url).origin;
 
         const reportUrl = new URL(
           `/report/${encodeURIComponent(reportId)}`,
@@ -228,7 +254,9 @@ export async function POST(request: NextRequest) {
     console.error("LEAD_CAPTURE_ERROR:", error);
 
     return NextResponse.json(
-      { error: "Could not save your details. Please try again." },
+      {
+        error: "Could not save your details. Please try again.",
+      },
       { status: 500 }
     );
   }

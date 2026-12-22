@@ -1,9 +1,9 @@
-
 "use client";
 
 import NaturalLanguageIntake from "./NaturalLanguageIntake";
 import LeadCapture from "./LeadCapture";
-import { useEffect, useState, type FormEvent } from "react";
+import PriceDropAlert from "./PriceDropAlert";
+import { useEffect, useState } from "react";
 import type { Workload } from "../lib/pricing/types";
 import { MODEL_CATALOGUE } from "../lib/pricing/catalogue";
 import { aggregateWorkloads } from "../lib/engine/aggregate";
@@ -640,12 +640,10 @@ function ResultsDashboard({
     { name: "Prompt caching", value: results.cachingSavings },
     { name: "Batch processing", value: results.batchSavings },
     {
-      name: "Committed capacity",
+      name: "Committed capacity (illustrative 20%)",
       value: results.committedCapacitySavings,
     },
   ];
-
-  const contactUrl = process.env.NEXT_PUBLIC_METERLINE_CONTACT_URL;
 
   const savings = results.monthlySavings;
   const annualSavings = results.annualSavings;
@@ -1004,51 +1002,38 @@ function ResultsDashboard({
           <p className="text-sm font-semibold uppercase tracking-wider text-blue-300">
             High savings opportunity
           </p>
-
           <h3 className="mt-3 text-2xl font-bold">
             You could save over $1,000 every month.
           </h3>
-
           <p className="mt-3 max-w-2xl text-sm leading-6 text-gray-300">
-            Meterline helps teams optimize LLM infrastructure and
-            explore committed-use API capacity. Discuss whether
-            these estimated savings can translate into a practical
-            deployment plan.
+            This estimate suggests a meaningful opportunity to reduce your LLM
+            spend. Validate model quality, latency, reliability, and provider
+            terms with your team before making production changes.
           </p>
-
-          {contactUrl ? (
-            <a
-              href={contactUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-6 inline-flex rounded-xl bg-blue-600 px-6 py-3 text-sm font-semibold text-white transition hover:bg-blue-500"
-            >
-              Talk to Meterline →
-            </a>
-          ) : (
-            <p className="mt-5 text-xs text-blue-200">
-              Contact link not configured yet. Set
-              NEXT_PUBLIC_METERLINE_CONTACT_URL in your environment.
-            </p>
-          )}
+          <p className="mt-4 text-xs text-blue-200">
+            Meterline offers infrastructure and API optimization services. No
+            sales contact link is configured in this demo.
+          </p>
         </div>
       ) : savings >= 0 && savings < 50 ? (
         <PriceDropAlert
-          baselineCost={results.baselineCost}
+          workloads={workloads.map((workload) => ({
+            provider: workload.provider,
+            modelId: workload.modelId,
+            taskType: workload.taskType,
+          }))}
           monthlySavings={savings}
-          workloadCount={results.workloadCount}
+          reportId={reportId || undefined}
         />
       ) : savings < 0 ? (
         <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-6">
           <h3 className="text-lg font-semibold text-amber-300">
             No cost reduction identified.
           </h3>
-
           <p className="mt-2 text-sm leading-6 text-gray-300">
-            Under the current workload constraints and pricing
-            assumptions, the proposed optimizations do not reduce
-            your estimated spend. Keep your existing setup until
-            a better option is available.
+            Under the current workload constraints and pricing assumptions, the
+            proposed optimizations do not reduce your estimated spend. Keep your
+            existing setup until a better option is available.
           </p>
         </div>
       ) : (
@@ -1056,11 +1041,10 @@ function ResultsDashboard({
           <h3 className="text-lg font-semibold">
             There may be room to optimize further.
           </h3>
-
           <p className="mt-2 text-sm leading-6 text-gray-400">
-            Review the model alternatives and savings breakdown
-            above. Validate quality and operational requirements
-            before switching providers or models.
+            Review the model alternatives and savings breakdown above. Validate
+            quality and operational requirements before switching providers or
+            models.
           </p>
         </div>
       )}
@@ -1075,7 +1059,8 @@ function ResultsDashboard({
           optimization assumptions. Model quality, provider
           eligibility, caching behavior, batch availability,
           and committed-capacity terms must be verified before
-          treating savings as guaranteed. Alternative model costs
+          treating savings as guaranteed. The 20% committed-capacity discount
+          is an illustrative assumption, not a guaranteed Meterline rate. Alternative model costs
           are comparisons, not guaranteed production recommendations.
         </p>
       </div>
@@ -1280,111 +1265,5 @@ function ModelAlternatives({
         </div>
       )}
     </div>
-  );
-}
-
-function PriceDropAlert({
-  baselineCost,
-  monthlySavings,
-  workloadCount,
-}: {
-  baselineCost: number;
-  monthlySavings: number;
-  workloadCount: number;
-}) {
-  const [email, setEmail] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-
-  async function subscribe(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setSubmitting(true);
-    setMessage("");
-    setError("");
-
-    try {
-      const response = await fetch("/api/alerts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: email.trim(),
-          baselineCost,
-          monthlySavings,
-          workloadCount,
-        }),
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || "Could not save your alert.");
-      }
-
-      setMessage(data.message || "You're signed up for price-drop alerts.");
-      setEmail("");
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Something went wrong. Please try again."
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  return (
-    <section className="rounded-2xl border border-white/10 bg-[#111113] p-6">
-      <p className="text-xs font-semibold uppercase tracking-widest text-green-400">
-        Already fairly optimized
-      </p>
-      <h3 className="mt-2 text-xl font-semibold">
-        Your current setup is already relatively efficient.
-      </h3>
-      <p className="mt-2 text-sm leading-6 text-gray-400">
-        We found less than $50 in estimated monthly savings. Avoid unnecessary
-        migrations for marginal reductions. Get an email when model pricing
-        changes could make a better option worthwhile.
-      </p>
-
-      <form onSubmit={subscribe} className="mt-5 flex flex-col gap-3 sm:flex-row">
-        <label className="sr-only" htmlFor="price-alert-email">
-          Email address
-        </label>
-        <input
-          id="price-alert-email"
-          type="email"
-          required
-          maxLength={254}
-          autoComplete="email"
-          placeholder="you@company.com"
-          value={email}
-          onChange={(event) => setEmail(event.target.value)}
-          className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/30 px-4 py-3 text-sm text-white outline-none focus:border-blue-500"
-        />
-        <button
-          type="submit"
-          disabled={submitting}
-          className="rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {submitting ? "Signing up..." : "Get price-drop alerts →"}
-        </button>
-      </form>
-
-      {message && (
-        <p role="status" className="mt-3 text-sm text-green-400">
-          {message}
-        </p>
-      )}
-      {error && (
-        <p role="alert" className="mt-3 text-sm text-red-300">
-          {error}
-        </p>
-      )}
-      <p className="mt-3 text-xs text-gray-500">
-        We&apos;ll only use your email for Meterwise pricing alerts. You can opt out
-        from future emails.
-      </p>
-    </section>
   );
 }

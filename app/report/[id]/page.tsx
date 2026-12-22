@@ -1,3 +1,5 @@
+
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { supabase } from "@/lib/supabase";
@@ -7,6 +9,14 @@ type PageProps = {
   params: Promise<{ id: string }>;
 };
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const APP_URL = (
+  process.env.NEXT_PUBLIC_APP_URL ||
+  "https://meterwise-gamma.vercel.app"
+).replace(/\/$/, "");
+
 function money(value: number) {
   return new Intl.NumberFormat("en-US", {
     style: "currency",
@@ -14,10 +24,10 @@ function money(value: number) {
   }).format(value);
 }
 
-export default async function PublicReportPage({
-  params,
-}: PageProps) {
-  const { id } = await params;
+async function getReport(id: string) {
+  if (!UUID_REGEX.test(id)) {
+    return null;
+  }
 
   const { data, error } = await supabase
     .from("reports")
@@ -26,22 +36,86 @@ export default async function PublicReportPage({
     .maybeSingle();
 
   if (error || !data) {
-    notFound();
+    return null;
   }
-
-  // This is a server-side expiry check. The current time must be
-  // evaluated when the request is handled, not at build time.
-  // eslint-disable-next-line react-hooks/purity
-  const currentTime = Date.now();
 
   if (
     data.expires_at &&
-    new Date(data.expires_at).getTime() < currentTime
+    new Date(data.expires_at).getTime() <= Date.now()
   ) {
-    notFound();
+    return null;
   }
 
-  const report = data.report_data as PublicReport;
+  return data.report_data as PublicReport;
+}
+
+export async function generateMetadata({
+  params,
+}: PageProps): Promise<Metadata> {
+  const { id } = await params;
+  const report = await getReport(id);
+
+  if (!report) {
+    return {
+      title: "Cost report unavailable | Meterwise",
+      description:
+        "This Meterwise cost report could not be found or has expired.",
+      robots: {
+        index: false,
+        follow: false,
+      },
+    };
+  }
+
+  const savings = money(report.totals.monthlySavings);
+  const title = `Potentially save ${savings}/month with Meterwise`;
+  const description =
+    `Explore an AI workload cost analysis covering ` +
+    `${report.totals.workloadCount} workload(s), with estimated ` +
+    `monthly savings of ${savings}.`;
+
+  const reportUrl = `${APP_URL}/report/${id}`;
+  const imageUrl = `${reportUrl}/opengraph-image`;
+
+  return {
+    title,
+    description,
+    alternates: {
+      canonical: reportUrl,
+    },
+    openGraph: {
+      type: "article",
+      url: reportUrl,
+      siteName: "Meterwise",
+      title,
+      description,
+      images: [
+        {
+          url: imageUrl,
+          width: 1200,
+          height: 630,
+          alt: "Meterwise AI cost optimization report",
+        },
+      ],
+    },
+    twitter: {
+      card: "summary_large_image",
+      title,
+      description,
+      images: [imageUrl],
+    },
+  };
+}
+
+export default async function PublicReportPage({
+  params,
+}: PageProps) {
+  const { id } = await params;
+  const report = await getReport(id);
+
+  if (!report) {
+    notFound();
+  }
 
   const contributions = [
     { label: "Model downgrade", value: report.levers.downgrade },
@@ -49,7 +123,7 @@ export default async function PublicReportPage({
     { label: "Batch processing", value: report.levers.batch },
     { label: "Smart routing", value: report.levers.routing },
     {
-      label: "Committed capacity",
+      label: "Committed capacity (illustrative 20%)",
       value: report.levers.committedCapacity,
     },
   ];
@@ -184,6 +258,20 @@ export default async function PublicReportPage({
               </div>
             ))}
           </div>
+        </section>
+
+        <section className="rounded-2xl border border-slate-800 bg-slate-900 p-6">
+          <h2 className="text-sm font-semibold text-slate-200">
+            Important assumptions
+          </h2>
+
+          <p className="mt-2 text-sm leading-6 text-slate-400">
+            Savings are estimates based on the workload inputs and
+            configured pricing catalogue. Committed-capacity savings
+            use an illustrative flat 20% discount assumption, not a
+            verified provider offer. Actual costs and eligibility
+            may differ.
+          </p>
         </section>
 
         <footer className="border-t border-slate-800 pt-6 text-sm text-slate-500">

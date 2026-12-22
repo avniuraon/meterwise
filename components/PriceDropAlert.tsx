@@ -37,7 +37,7 @@ export default function PriceDropAlert({
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          email,
+          email: email.trim(),
           workloads,
           monthlySavings,
           reportId: reportId || null,
@@ -74,10 +74,9 @@ export default function PriceDropAlert({
       </h4>
 
       <p className="mt-2 text-sm leading-6 text-gray-400">
-        Leave your email to register your interest in future AI
-        provider pricing updates. We currently collect email
-        registrations only. Automated price monitoring and
-        notification emails are not yet available.
+        Register your interest in future AI provider pricing updates.
+        We currently collect email registrations only. Automated
+        price monitoring and notification emails are not yet available.
       </p>
 
       <form
