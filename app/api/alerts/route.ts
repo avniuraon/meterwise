@@ -6,11 +6,11 @@ import { supabase } from "@/lib/supabase";
 const MAX_BODY_SIZE = 10 * 1024;
 const MAX_REQUESTS_PER_HOUR = 5;
 
-function isValidEmail(email: string) {
+function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
-function getClientIp(request: NextRequest) {
+function getClientIp(request: NextRequest): string {
   return (
     request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
     "unknown"
@@ -30,10 +30,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const rawBody = await request.text();
+
+    if (new TextEncoder().encode(rawBody).length > MAX_BODY_SIZE) {
+      return NextResponse.json(
+        { error: "Request is too large." },
+        { status: 413 }
+      );
+    }
+
     let body: unknown;
 
     try {
-      body = await request.json();
+      body = JSON.parse(rawBody);
     } catch {
       return NextResponse.json(
         { error: "Invalid JSON request." },
@@ -41,7 +50,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
+    if (
+      !body ||
+      typeof body !== "object" ||
+      Array.isArray(body)
+    ) {
       return NextResponse.json(
         { error: "Invalid request data." },
         { status: 400 }
@@ -49,8 +62,11 @@ export async function POST(request: NextRequest) {
     }
 
     const rawEmail = (body as Record<string, unknown>).email;
+
     const email =
-      typeof rawEmail === "string" ? rawEmail.trim().toLowerCase() : "";
+      typeof rawEmail === "string"
+        ? rawEmail.trim().toLowerCase()
+        : "";
 
     if (!isValidEmail(email) || email.length > 254) {
       return NextResponse.json(
@@ -59,7 +75,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const redisUrl = process.env.UPSTASH_REDIS_REST_URL;
+    const redisUrl = process.env.UPSTASH_REDIS_REST_URL
+      ?.trim()
+      .replace(/^["']|["']$/g, "")
+      .replace(/\/+$/, "");
+
     const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN;
 
     if (!redisUrl || !redisToken) {
@@ -96,7 +116,9 @@ export async function POST(request: NextRequest) {
 
     if (count > MAX_REQUESTS_PER_HOUR) {
       return NextResponse.json(
-        { error: "Too many requests. Please try again later." },
+        {
+          error: "Too many requests. Please try again later.",
+        },
         { status: 429 }
       );
     }
@@ -105,7 +127,10 @@ export async function POST(request: NextRequest) {
       .from("price_alerts")
       .upsert(
         { email },
-        { onConflict: "email", ignoreDuplicates: true }
+        {
+          onConflict: "email",
+          ignoreDuplicates: true,
+        }
       );
 
     if (error) {
@@ -116,7 +141,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         success: true,
-        message: "You're on the list! We'll notify you when AI prices drop.",
+        message:
+          "You're registered! We've saved your interest in AI price updates. Automated price notifications are not currently available.",
       },
       { status: 201 }
     );
@@ -124,7 +150,9 @@ export async function POST(request: NextRequest) {
     console.error("PRICE_ALERT_ERROR:", error);
 
     return NextResponse.json(
-      { error: "Could not register your alert. Please try again." },
+      {
+        error: "Could not register your alert. Please try again.",
+      },
       { status: 500 }
     );
   }

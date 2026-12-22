@@ -51,10 +51,7 @@ export interface SmartRoutingRecommendation {
   routedRequestsPerMonth: number;
 }
 
-function validatePercentage(
-  value: number,
-  field: string,
-): void {
+function validatePercentage(value: number, field: string): void {
   if (!Number.isFinite(value) || value < 0 || value > 100) {
     throw new Error(`${field} must be between 0 and 100.`);
   }
@@ -71,12 +68,10 @@ export function estimateMonthlyCost(
     workload.requestsPerMonth * workload.avgOutputTokens;
 
   const inputCost =
-    (inputTokens / 1_000_000) *
-    model.inputPricePerMillion;
+    (inputTokens / 1_000_000) * model.inputPricePerMillion;
 
   const outputCost =
-    (outputTokens / 1_000_000) *
-    model.outputPricePerMillion;
+    (outputTokens / 1_000_000) * model.outputPricePerMillion;
 
   return inputCost + outputCost;
 }
@@ -90,18 +85,13 @@ export function isQualityAcceptable(
   }
 
   if (requirement === "good_enough") {
-    return (
-      modelTier === "frontier" ||
-      modelTier === "mid"
-    );
+    return modelTier === "frontier" || modelTier === "mid";
   }
 
   return true;
 }
 
-function getValidatedCurrentModel(
-  workload: Workload,
-): ModelPricing {
+function getValidatedCurrentModel(workload: Workload): ModelPricing {
   const currentModel = getModelById(workload.modelId);
 
   if (!currentModel) {
@@ -130,9 +120,7 @@ export function findDowngrade(
 ): DowngradeRecommendation | null {
   const currentModel = getValidatedCurrentModel(workload);
 
-  if (
-    workload.qualityRequirement === "frontier_required"
-  ) {
+  if (workload.qualityRequirement === "frontier_required") {
     return null;
   }
 
@@ -145,37 +133,30 @@ export function findDowngrade(
     return null;
   }
 
-  const eligibleModels = MODEL_CATALOGUE.filter(
-    (model) => {
-      if (model.provider !== currentModel.provider) {
-        return false;
-      }
+  const eligibleModels = MODEL_CATALOGUE.filter((model) => {
+    if (model.provider !== currentModel.provider) {
+      return false;
+    }
 
-      if (model.id === currentModel.id) {
-        return false;
-      }
+    if (model.id === currentModel.id) {
+      return false;
+    }
 
-      if (
-        !model.supportedTasks.includes(workload.taskType)
-      ) {
-        return false;
-      }
+    if (!model.supportedTasks.includes(workload.taskType)) {
+      return false;
+    }
 
-      if (
-        !isQualityAcceptable(
-          model.qualityTier,
-          workload.qualityRequirement,
-        )
-      ) {
-        return false;
-      }
+    if (
+      !isQualityAcceptable(
+        model.qualityTier,
+        workload.qualityRequirement,
+      )
+    ) {
+      return false;
+    }
 
-      return (
-        estimateMonthlyCost(workload, model) <
-        currentMonthlyCost
-      );
-    },
-  );
+    return estimateMonthlyCost(workload, model) < currentMonthlyCost;
+  });
 
   if (eligibleModels.length === 0) {
     return null;
@@ -269,8 +250,7 @@ export function calculateCachingSavings(
     model.inputPricePerMillion;
 
   const cacheWriteCost =
-    (repeatedTokens * cacheWritePrice) /
-    1_000_000;
+    (repeatedTokens * cacheWritePrice) / 1_000_000;
 
   const subsequentRequests = Math.max(
     0,
@@ -332,10 +312,7 @@ export function calculateBatchSavings(
     return null;
   }
 
-  const originalCost = estimateMonthlyCost(
-    workload,
-    model,
-  );
+  const originalCost = estimateMonthlyCost(workload, model);
 
   if (
     workload.delayablePercentage === 0 ||
@@ -395,16 +372,14 @@ export function calculateBatchSavings(
  *
  * The routed model may belong to another provider.
  * The original model handles the remaining requests.
- * Frontier-required workloads are never routed to small models.
+ * Candidate models must satisfy the workload's quality requirement.
  */
 export function findSmartRoute(
   workload: Workload,
 ): SmartRoutingRecommendation | null {
   const currentModel = getValidatedCurrentModel(workload);
 
-  if (
-    workload.qualityRequirement === "frontier_required"
-  ) {
+  if (workload.qualityRequirement === "frontier_required") {
     return null;
   }
 
@@ -420,32 +395,35 @@ export function findSmartRoute(
   const routedPercentage = SMART_ROUTING_SPLIT;
   const routedRatio = routedPercentage / 100;
 
-  const candidates = MODEL_CATALOGUE.filter(
-    (model) => {
-      if (model.id === currentModel.id) {
-        return false;
-      }
+  const candidates = MODEL_CATALOGUE.filter((model) => {
+    if (model.id === currentModel.id) {
+      return false;
+    }
 
-      if (model.provider === currentModel.provider) {
-        return false;
-      }
+    if (model.provider === currentModel.provider) {
+      return false;
+    }
 
-      if (model.qualityTier !== "small") {
-        return false;
-      }
+    if (model.qualityTier !== "small") {
+      return false;
+    }
 
-      if (
-        !model.supportedTasks.includes(workload.taskType)
-      ) {
-        return false;
-      }
+    if (!model.supportedTasks.includes(workload.taskType)) {
+      return false;
+    }
 
-      return (
-        estimateMonthlyCost(workload, model) <
-        currentMonthlyCost
-      );
-    },
-  );
+    // Prevent routing to a model below the requested quality tier.
+    if (
+      !isQualityAcceptable(
+        model.qualityTier,
+        workload.qualityRequirement,
+      )
+    ) {
+      return false;
+    }
+
+    return estimateMonthlyCost(workload, model) < currentMonthlyCost;
+  });
 
   if (candidates.length === 0) {
     return null;

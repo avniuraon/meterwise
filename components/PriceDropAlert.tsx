@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useState } from "react";
@@ -46,10 +47,14 @@ export default function PriceDropAlert({
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.error || "Could not subscribe.");
+        throw new Error(data.error || "Could not save your interest.");
       }
 
-      setMessage(data.message || "Your alert subscription is saved.");
+      setMessage(
+        data.message ||
+          "Your interest in AI pricing updates has been saved."
+      );
+
       setEmail("");
     } catch (err) {
       setError(
@@ -65,14 +70,14 @@ export default function PriceDropAlert({
   return (
     <div className="mt-6 rounded-xl border border-blue-500/20 bg-blue-500/5 p-5">
       <h4 className="text-base font-semibold text-white">
-        Get notified when prices drop
+        Interested in AI price updates?
       </h4>
 
       <p className="mt-2 text-sm leading-6 text-gray-400">
-        We&apos;ll save your current model stack so you can be notified
-        when relevant provider pricing changes. This signup stores
-        your alert preference; automated price monitoring and email
-        notifications are not yet enabled.
+        Leave your email to register your interest in future AI
+        provider pricing updates. We currently collect email
+        registrations only. Automated price monitoring and
+        notification emails are not yet available.
       </p>
 
       <form
@@ -89,6 +94,7 @@ export default function PriceDropAlert({
           value={email}
           onChange={(event) => setEmail(event.target.value)}
           placeholder="Your email address"
+          aria-label="Your email address"
           className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#18181b] px-4 py-3 text-sm text-white outline-none focus:border-blue-500"
         />
 
@@ -97,7 +103,7 @@ export default function PriceDropAlert({
           disabled={loading || !email.trim()}
           className="rounded-lg bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {loading ? "Saving..." : "Notify me"}
+          {loading ? "Saving..." : "Register interest"}
         </button>
       </form>
 
